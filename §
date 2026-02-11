@@ -1,0 +1,68 @@
+#!/usr/bin/env python
+# JT, 2026
+# License: Public domain
+
+from lxml import etree
+import argparse
+import re
+import requests
+import tarfile
+from pathlib import Path
+
+# api.lovdata.no/swagger for siste endringer i api-spek/filnavn etc.
+GJELDENDE_LOVER_URL = "https://api.lovdata.no/v1/publicData/get/gjeldende-lover.tar.bz2"
+FOLKETRYGD_FIL = "nl/nl-19970228-019.xml"
+LOVARTIKKEL_XML_TAG = "legalArticle"
+PARAGRAF_XML_TAG = "legalArticleValue"
+PARAGRAF_TITTEL_XML_TAG = "legalArticleTitle"
+
+def opprett_datakatalog():
+    datakatalog = Path.home() / ".lovdata"
+    datakatalog.mkdir(parents=True, exist_ok=True) 
+    return datakatalog
+
+def hent_lovdata(url, datakatalog):
+    filnavn = url.split('/')[-1]
+    with requests.get(url, stream=True) as respons:
+        respons.raise_for_status()
+        with open(datakatalog / filnavn, 'wb') as fil:
+            for chunk in respons.iter_content(chunk_size=8192):
+                fil.write(chunk)
+    return filnavn
+
+def pakk_ut_lovdata(datakatalog, arkivfil):
+    arkivpath = datakatalog / arkivfil
+    with tarfile.open(arkivpath, 'r:bz2') as tar: 
+        tar.extractall(path=datakatalog)
+
+def finnes_lovdata_lokalt(datakatalog, fil):
+    try:
+        with open(datakatalog / fil, 'r') as fil:
+            return True
+    except FileNotFoundError, PermissionError, IOError:
+        return False
+
+def main():
+    arg_parser = argparse.ArgumentParser(description="Lovdata cli oppslag")
+    arg_parser.add_argument('paragraf', type=str, help='Paragraf, ex. 11-6')
+    args = arg_parser.parse_args()
+    ønsket_paragraf = args.paragraf
+
+    datakatalog = opprett_datakatalog()
+    if not finnes_lovdata_lokalt(datakatalog, FOLKETRYGD_FIL):
+        lovarkiv_fil = hent_lovdata(GJELDENDE_LOVER_URL, datakatalog)
+        pakk_ut_lovdata(datakatalog, lovarkiv_fil)
+
+    parser = etree.XMLParser(ns_clean=True)
+    tree = etree.parse(datakatalog / FOLKETRYGD_FIL, parser)
+    root = tree.getroot()
+
+    lovartikler = root.xpath(f'//*[@class="{LOVARTIKKEL_XML_TAG}"]')
+    for lovartikkel in lovartikler:
+        paragraf = lovartikkel.xpath(f'.//*[contains(@class, "{PARAGRAF_XML_TAG}")]')[0]
+        paragraf_tittel = lovartikkel.xpath(f'.//*[contains(@class, "{PARAGRAF_TITTEL_XML_TAG}")]')[0]
+        if ønsket_paragraf == re.sub(r'[§ ]', '', paragraf.text):
+            print(f"{paragraf.text} {paragraf_tittel.text}")
+
+if __name__ == "__main__":
+    main()
